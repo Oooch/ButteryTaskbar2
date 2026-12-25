@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using static ButteryTaskbar3.NativeMethods;
 
 namespace ButteryTaskbar3;
@@ -76,7 +77,7 @@ internal static class Program
             if (_config?.HideIdleCursor == true) CursorHider.RestoreSystemCursors();
         };
 
-        _config = Config.Load();
+        _config = Config.Load(out bool configInvalid);
         _taskbar = new TaskbarManager();
         _hooks = new HookManager(_taskbar, () => _config,
             () => PostMessage(_messageWindow.Handle, WM_TOGGLE_ENABLED, IntPtr.Zero, IntPtr.Zero),
@@ -89,11 +90,18 @@ internal static class Program
         if (_config.HideIdleCursor) CursorHider.RestoreSystemCursors();
 
         SetupTrayIcon();
+        if (configInvalid)
+        {
+            _trayIcon.ShowBalloonTip(10000, AppName,
+                $"The settings file could not be read, so default settings are in use. Your file: {Config.ConfigPath}",
+                ToolTipIcon.Warning);
+        }
 
         // EVENT_SYSTEM_FOREGROUND fires for the Windows 11 Start menu; the old RegisterShellHookWindow approach did not catch it reliably.
         _foregroundProc = OnForegroundChanged;
         _foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero,
             _foregroundProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        SystemEvents.SessionSwitch += OnSessionSwitch;
 
         Log.Write($"Started {AppVersion}, enabled={_config.Enabled}");
         ApplySettings();
@@ -128,6 +136,13 @@ internal static class Program
         _taskbar.ShowForFocus = show;
     }
 
+    // Win+L: the lock screen gets the Win key-up, so the keyboard hook never sees it.
+    private static void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        Log.Write($"Session switch: {e.Reason}");
+        _hooks.ClearWinKey();
+    }
+
     // schtasks runs off the UI thread: blocking it would stall the low-level hooks and lag all input.
     private static async void RefreshStartAtLogin()
     {
@@ -156,6 +171,7 @@ internal static class Program
         _shutDown = true;
         Log.Write("Shutting down");
 
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
         if (_foregroundHook != IntPtr.Zero) UnhookWinEvent(_foregroundHook);
         _hooks.Dispose();
         _cursorHider.Dispose();

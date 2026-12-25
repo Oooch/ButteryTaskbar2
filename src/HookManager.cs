@@ -15,6 +15,9 @@ internal sealed class HookManager : IDisposable
     private readonly Func<Config> _getConfig;
     private readonly Action _requestToggle;
     private readonly Action _onMouseMoved;
+    private readonly System.Windows.Forms.Timer _winKeyCheck = new() { Interval = 500 };
+    private bool _toggleKeyHeld;
+    private uint _toggleKeyTime;
 
     public HookManager(TaskbarManager taskbar, Func<Config> getConfig, Action requestToggle, Action onMouseMoved)
     {
@@ -24,6 +27,20 @@ internal sealed class HookManager : IDisposable
         _onMouseMoved = onMouseMoved;
         _keyboardProc = KeyboardHookProc;
         _mouseProc = MouseHookProc;
+        _winKeyCheck.Tick += (_, _) =>
+        {
+            if (!IsKeyDown(VK_LWIN) && !IsKeyDown(VK_RWIN)) ClearWinKey();
+        };
+    }
+
+    // The hook never sees Win released on the lock screen, on a UAC prompt or (when not elevated) in an
+    // app running as administrator, so the flag has to be cleared some other way or the taskbar stays up.
+    public void ClearWinKey()
+    {
+        _winKeyCheck.Stop();
+        if (!_taskbar.WinKeyDown) return;
+        Log.Write("Win key flag cleared without a key-up");
+        _taskbar.WinKeyDown = false;
     }
 
     public void UpdateHooks()
@@ -66,13 +83,24 @@ internal sealed class HookManager : IDisposable
                 {
                     Log.Write("Win down");
                     _taskbar.WinKeyDown = true;
+                    _winKeyCheck.Start();
+                }
+                else if (info.vkCode == VK_F11 && IsToggleKeyRepeat(info.time))
+                {
+                    return 1;
                 }
                 else if (info.vkCode == VK_F11 && config.ToggleShortcutEnabled
                          && IsKeyDown(VK_CONTROL) && (IsKeyDown(VK_LWIN) || IsKeyDown(VK_RWIN)))
                 {
+                    _toggleKeyHeld = true;
+                    _toggleKeyTime = info.time;
                     _requestToggle();
                     return 1;
                 }
+            }
+            else if (info.vkCode == VK_F11)
+            {
+                _toggleKeyHeld = false;
             }
             else if (msg is WM_KEYUP or WM_SYSKEYUP && isWin && _taskbar.WinKeyDown)
             {
@@ -80,11 +108,21 @@ internal sealed class HookManager : IDisposable
                 int otherWin = info.vkCode == VK_LWIN ? VK_RWIN : VK_LWIN;
                 Log.Write("Win up");
                 _taskbar.WinKeyDown = IsKeyDown(otherWin);
+                if (!_taskbar.WinKeyDown) _winKeyCheck.Stop();
                 _taskbar.KeepVisibleFor(400);
             }
         }
 
         return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+    }
+
+    // Holding the shortcut sends repeated key-downs, which must not toggle again. Repeats are at most about a
+    // second apart, so after a longer gap the key-up was missed and this is a new press.
+    private bool IsToggleKeyRepeat(uint time)
+    {
+        if (!_toggleKeyHeld || time - _toggleKeyTime > 1500) return false;
+        _toggleKeyTime = time;
+        return true;
     }
 
     private IntPtr MouseHookProc(int nCode, IntPtr wParam, IntPtr lParam)
@@ -100,7 +138,7 @@ internal sealed class HookManager : IDisposable
         {
             var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
             var bounds = Screen.PrimaryScreen!.Bounds;
-            bool atBottomEdge = info.pt.Y >= bounds.Bottom - 2
+            bool atBottomEdge = info.pt.Y >= bounds.Bottom - 2 && info.pt.Y < bounds.Bottom
                 && info.pt.X >= bounds.Left && info.pt.X < bounds.Right;
 
             if (atBottomEdge && !_taskbar.ShowForFocus)
@@ -117,6 +155,7 @@ internal sealed class HookManager : IDisposable
 
     public void Dispose()
     {
+        _winKeyCheck.Dispose();
         if (_keyboardHook != IntPtr.Zero) UnhookWindowsHookEx(_keyboardHook);
         if (_mouseHook != IntPtr.Zero) UnhookWindowsHookEx(_mouseHook);
         _keyboardHook = IntPtr.Zero;

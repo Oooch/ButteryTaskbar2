@@ -20,7 +20,7 @@ This is a C# rewrite of [ButteryTaskbar2](https://github.com/LuisThiamNye/Butter
 - Option to hide the mouse cursor after 2 minutes without movement. It comes back as soon as you move the mouse. To change the delay, edit `HideCursorAfterSeconds` in the settings file.
 - Tray icon (a yellow block of butter) with a settings menu. Left-click or right-click it.
 
-Settings are saved to `%LocalAppData%\ButteryTaskbar3\config.json`.
+Settings are saved to `%LocalAppData%\ButteryTaskbar3\config.json`. Quit the app before editing the file. If it can't be read, the app uses default settings and keeps a copy of your file as `config.invalid.json`.
 
 ## Download
 
